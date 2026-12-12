@@ -1,0 +1,867 @@
+
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CUPBALL</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:12px 10px 25px;background:#17212b;color:white;font-family:Arial,sans-serif;text-align:center}
+h1{color:#ffd34e;margin:4px 0 10px;font-size:30px;letter-spacing:3px}
+#hud{width:min(100%,430px);margin:0 auto 8px;display:flex;justify-content:space-around;gap:5px;flex-wrap:wrap;background:#263746;border:1px solid #536474;border-radius:10px;padding:7px 4px;font-size:14px}
+.hudValue{color:#ffd34e;font-weight:bold}
+#gameWrap{position:relative;width:min(100%,430px);margin:auto}
+#game{display:block;margin:auto;background:#d8b27b;border:5px solid #704323;border-radius:8px;touch-action:none}
+#intro{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;background:linear-gradient(145deg,#17212b,#31485a);border:5px solid #704323;border-radius:8px}
+#intro h2{font-size:clamp(38px,11vw,56px);letter-spacing:5px;color:#ffd34e;text-shadow:3px 4px #704323;margin:0 0 10px}
+#intro p{color:#dce7ef;font-size:14px;margin:12px}
+#logoArt{position:relative;width:210px;height:190px;margin:5px auto}
+#logoBall{position:absolute;top:15px;left:35px;width:62px;height:62px;border-radius:50%;background:radial-gradient(circle at 30% 25%,#ffaaaa 0%,#ef4444 38%,#a90000 100%);border:3px solid #8b1717;box-shadow:0 7px 12px #0006}
+#logoBall:after{content:"";position:absolute;top:9px;left:12px;width:17px;height:17px;border-radius:50%;background:#ffffffa8}
+#logoCup{position:absolute;bottom:15px;right:35px;width:105px;height:85px;background:#f4e7d0;border:5px solid #75421f;clip-path:polygon(0 0,100% 0,84% 100%,16% 100%);box-shadow:0 5px 12px #0006}
+#logoCup:after{content:"";position:absolute;top:17px;left:9px;right:9px;height:25px;background:#72c9e8}
+#intro button{background:#ffd34e;color:#17212b;border:0;border-radius:12px;padding:14px 35px;font-size:19px;font-weight:bold;margin:10px}
+#intro small{color:#aebdca;font-size:11px;margin-top:8px}
+#controls{display:flex;justify-content:center;align-items:center;gap:8px;flex-wrap:wrap}
+#start,#pause{margin:7px 0;padding:12px 18px;border:0;border-radius:9px;font-size:15px;font-weight:bold}
+#start{background:#ffd34e;color:#17212b}
+#pause{background:#3498db;color:white}
+button:disabled{opacity:.45}
+#message{min-height:20px;margin:5px auto;color:#ffd34e;font-size:14px}
+#copyright{margin:18px auto 5px;color:#9eacb8;font-size:12px}
+</style>
+</head>
+<body>
+
+<h1>CUP BALL</h1>
+
+<div id="hud">
+  <div>Pontos: <span class="hudValue" id="score">0</span></div>
+  <div>Vidas: <span class="hudValue" id="lives">5</span></div>
+  <div>Nível: <span class="hudValue" id="level">1</span></div>
+</div>
+
+<div id="gameWrap">
+  <canvas id="game"></canvas>
+
+  <div id="intro">
+    <h2>CUPBALL</h2>
+    <div id="logoArt">
+      <div id="logoBall"></div>
+      <div id="logoCup"></div>
+    </div>
+    <p>Apanha as bolas com o copo!</p>
+    <button onclick="startGame()">▶ JOGAR</button>
+    <small>60 NÍVEIS · 5 VIDAS</small>
+  </div>
+</div>
+
+<div id="controls">
+  <button id="start" onclick="startGame()">RECOMEÇAR</button>
+  <button id="pause" onclick="togglePause()" disabled>⏸ PAUSAR</button>
+</div>
+
+<div id="message">Apanha as bolas com o copo!</div>
+<div id="copyright">© 2026 Ruben Rodrigues</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+
+let W=Math.min(window.innerWidth-20,430);
+let H=Math.min(window.innerHeight-190,620);
+W=Math.max(W,280);
+H=Math.max(H,300);
+canvas.width=W;
+canvas.height=H;
+
+let score=0,lives=5,level=1;
+let running=false,paused=false;
+let balls=[],particles=[],rain=[],snow=[],floatingTexts=[];
+let cup={x:W/2,y:H-48,w:76,h:48};
+let lastTime=0,spawnTimer=0;
+let weatherMode="none";
+let weatherStartLevel=1;
+let windDirection=1,nextWindChange=0,windStrength=.7;
+let gameTime=0,audioContext=null,musicTimer=null;
+let animationFrameId=null,musicSignature="",musicIndex=0;
+
+const scoreEl=document.getElementById("score");
+const livesEl=document.getElementById("lives");
+const levelEl=document.getElementById("level");
+const messageEl=document.getElementById("message");
+const pauseButton=document.getElementById("pause");
+
+const OLD_BALL_COLORS=["#ef4444","#2878ff","#22bd72","#ffdc35","#b45aff"];
+
+function getThemeLevel(){
+  return Math.max(1,Math.min(15,level-weatherStartLevel+1));
+}
+
+function getLevelSpeed(){
+  return 1.25+(getThemeLevel()-1)*.12;
+}
+
+/* QUANTIDADE DE BOLAS */
+
+function getMaxBalls(){
+  if(level>=45)return 9;
+  return Math.min(15,6+Math.floor((getThemeLevel()-1)/2));
+}
+
+/* FREQUÊNCIA DE APARECIMENTO */
+
+function getSpawnInterval(){
+  const original=Math.max(350,1050-(getThemeLevel()-1)*50);
+
+  if(level>=45)return Math.max(650,original*1.15);
+
+  return original;
+}
+
+function updateHUD(){
+  scoreEl.textContent=score;
+  livesEl.textContent=lives;
+  levelEl.textContent=level;
+}
+
+/* MÚSICA */
+
+function audioStart(){
+  try{
+    if(!audioContext){
+      audioContext=new(window.AudioContext||window.webkitAudioContext)();
+    }
+    if(audioContext.state==="suspended")audioContext.resume();
+    syncMusic();
+  }catch(e){}
+}
+
+function tone(freq,duration=.12,type="sine",volume=.07){
+  if(!audioContext)return;
+  const osc=audioContext.createOscillator();
+  const gain=audioContext.createGain();
+  osc.type=type;
+  osc.frequency.setValueAtTime(freq,audioContext.currentTime);
+  gain.gain.setValueAtTime(.001,audioContext.currentTime);
+  gain.gain.exponentialRampToValueAtTime(volume,audioContext.currentTime+.015);
+  gain.gain.exponentialRampToValueAtTime(.001,audioContext.currentTime+duration);
+  osc.connect(gain);
+  gain.connect(audioContext.destination);
+  osc.start();
+  osc.stop(audioContext.currentTime+duration+.02);
+}
+
+const MUSIC={
+  none:{notes:[262,330,392,523,392,330,294,392],tempo:245},
+  wind:{notes:[196,233,294,349,294,233,220,262],tempo:255},
+  rain:{notes:[220,262,330,392,330,262,196,247],tempo:265},
+  snow:{notes:[392,440,523,659,523,440,349,392],tempo:275},
+  sun:{notes:[330,392,494,587,659,587,494,392],tempo:205}
+};
+
+function getMusicSignature(){
+  return weatherMode+"_"+getThemeLevel();
+}
+
+function startMusic(){
+  if(!audioContext||!running||paused)return;
+  stopMusic();
+
+  const track=MUSIC[weatherMode]||MUSIC.none;
+  musicIndex=0;
+  const themeLevel=getThemeLevel();
+  const tempo=Math.max(115,track.tempo-(themeLevel-1)*9);
+  const volume=.027+Math.min(themeLevel-1,14)*.001;
+
+  musicTimer=setInterval(()=>{
+    if(!running||paused||!audioContext)return;
+    const i=musicIndex%track.notes.length;
+    const note=track.notes[i];
+    tone(note,.17,"square",volume);
+
+    if(musicIndex%2===0){
+      const bass=track.notes[(i+4)%track.notes.length]/2;
+      tone(bass,.22,"sawtooth",volume*.55);
+    }
+
+    tone(track.notes[(i+2)%track.notes.length]*2,.07,"triangle",volume*.30);
+
+    if(musicIndex%4===0)tone(85,.08,"sine",.035);
+    musicIndex++;
+  },tempo);
+}
+
+function stopMusic(){
+  if(musicTimer){
+    clearInterval(musicTimer);
+    musicTimer=null;
+  }
+}
+
+function syncMusic(){
+  if(!audioContext||!running||paused)return;
+  const signature=getMusicSignature();
+  if(signature!==musicSignature){
+    musicSignature=signature;
+    startMusic();
+  }
+}
+
+function soundNormal(){tone(420,.08,"sine",.035)}
+function soundGold(){
+  tone(660,.12,"triangle",.075);
+  setTimeout(()=>tone(880,.16,"triangle",.065),90);
+  setTimeout(()=>tone(1100,.20,"sine",.05),180);
+}
+function soundLife(){
+  tone(520,.13,"sine",.075);
+  setTimeout(()=>tone(780,.18,"sine",.075),110);
+  setTimeout(()=>tone(1040,.22,"sine",.06),220);
+}
+function soundSnowball(){
+  tone(880,.20,"sine",.045);
+  setTimeout(()=>tone(660,.22,"sine",.035),100);
+}
+function soundLevelUp(){
+  tone(523,.12,"triangle",.07);
+  setTimeout(()=>tone(659,.12,"triangle",.07),100);
+  setTimeout(()=>tone(784,.22,"triangle",.08),200);
+}
+function soundVictory(){
+  [523,659,784,1047].forEach((n,i)=>{
+    setTimeout(()=>tone(n,.3,"triangle",.08),i*160);
+  });
+}
+function soundGameOver(){
+  tone(330,.25,"sawtooth",.07);
+  setTimeout(()=>tone(247,.35,"sawtooth",.06),250);
+  setTimeout(()=>tone(165,.5,"sawtooth",.05),550);
+}
+
+/* INÍCIO E PAUSA */
+
+function startGame(){
+  if(animationFrameId!==null)cancelAnimationFrame(animationFrameId);
+  stopMusic();
+  musicSignature="";
+
+  score=0;
+  lives=5;
+  level=1;
+  balls=[];
+  particles=[];
+  rain=[];
+  snow=[];
+  floatingTexts=[];
+  spawnTimer=0;
+  gameTime=0;
+  weatherMode="none";
+  weatherStartLevel=1;
+  running=true;
+  paused=false;
+  lastTime=0;
+  windDirection=1;
+  nextWindChange=0;
+  cup.x=W/2;
+
+  document.getElementById("intro").style.display="none";
+
+  createBall("normal",W*.30,-20);
+  createBall("normal",W*.72,-155);
+
+  updateHUD();
+  document.getElementById("start").textContent="RECOMEÇAR";
+  pauseButton.disabled=false;
+  pauseButton.textContent="⏸ PAUSAR";
+  messageEl.textContent="Tens 5 vidas. Boa sorte!";
+
+  audioStart();
+  animationFrameId=requestAnimationFrame(loop);
+}
+
+function togglePause(){
+  if(!running)return;
+  paused=!paused;
+
+  if(paused){
+    pauseButton.textContent="▶ CONTINUAR";
+    messageEl.textContent="JOGO EM PAUSA";
+    stopMusic();
+    if(animationFrameId!==null){
+      cancelAnimationFrame(animationFrameId);
+      animationFrameId=null;
+    }
+  }else{
+    pauseButton.textContent="⏸ PAUSAR";
+    messageEl.textContent="JOGO CONTINUOU!";
+    lastTime=0;
+    audioStart();
+    animationFrameId=requestAnimationFrame(loop);
+  }
+}
+
+/* NÍVEIS */
+
+function updateLevel(){
+  if(score>=6000){
+    level=60;
+    updateHUD();
+    victory();
+    return;
+  }
+
+  const newLevel=Math.min(60,Math.floor(score/100)+1);
+
+  if(newLevel!==level){
+    level=newLevel;
+    messageEl.textContent="NÍVEL "+level+"!";
+    soundLevelUp();
+    updateWeatherForLevel();
+    syncMusic();
+    updateHUD();
+  }
+}
+
+/* TEMAS */
+
+function updateWeatherForLevel(){
+  let nextWeather="none";
+  let startLevel=1;
+
+  if(level>=15&&level<=18){
+    nextWeather="wind";
+    startLevel=15;
+  }else if(level>=19&&level<=29){
+    nextWeather="rain";
+    startLevel=19;
+  }else if(level>=30&&level<=39){
+    nextWeather="snow";
+    startLevel=30;
+  }else if(level>=40&&level<=60){
+    nextWeather="sun";
+    startLevel=40;
+  }
+
+  if(nextWeather!==weatherMode){
+    weatherMode=nextWeather;
+    weatherStartLevel=startLevel;
+    spawnTimer=0;
+    musicSignature="";
+    rain=[];
+    snow=[];
+  }
+}
+
+/* CRIAR BOLAS */
+
+function createBall(type="normal",x=Math.random()*(W-40)+20,y=-20){
+  let color;
+
+  if(type==="gold")color="#ffdc35";
+  else if(type==="life")color="#ef4444";
+  else if(type==="snowball")color="#bcecff";
+  else color=OLD_BALL_COLORS[Math.floor(Math.random()*OLD_BALL_COLORS.length)];
+
+  balls.push({
+    x,y,r:11,type,color,
+    vx:(Math.random()-.5)*1,
+    speed:getLevelSpeed(),
+    phase:Math.random()*6,
+    windFactor:.6+Math.random()*.5,
+    melt:0,snowAge:0,snowSpeed:1.5,sunAge:0
+  });
+}
+
+/* VENTO */
+
+function updateWind(b,dt){
+  if(gameTime>=nextWindChange){
+    windDirection*=-1;
+    windStrength=.5+Math.random()*.7;
+    nextWindChange=gameTime+1300+Math.random()*1100;
+  }
+
+  const gust=windDirection*windStrength*b.windFactor;
+  const wobble=Math.sin(gameTime/250+b.phase)*.4;
+  b.vx+=(gust+wobble)*.045*dt;
+  b.vx*=.985;
+  b.vx=Math.max(-2.2,Math.min(2.2,b.vx));
+  b.x+=b.vx*dt*.06;
+  b.y+=getLevelSpeed()*.85*dt*.06;
+
+  if(b.x<b.r){b.x=b.r;b.vx=Math.abs(b.vx)}
+  if(b.x>W-b.r){b.x=W-b.r;b.vx=-Math.abs(b.vx)}
+}
+
+/* CENÁRIO */
+
+function drawBackground(){
+  let tableColor="#d8b27b";
+  if(weatherMode==="rain")tableColor="#49301f";
+  if(weatherMode==="snow")tableColor="#b8c5cc";
+  if(weatherMode==="wind")tableColor="#c5a77d";
+  if(weatherMode==="sun")tableColor="#e4bd70";
+
+  ctx.fillStyle=tableColor;
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle=weatherMode==="rain"?"rgba(255,220,180,.10)":"rgba(110,65,28,.12)";
+  for(let i=0;i<8;i++)ctx.fillRect(0,i*85,W,1);
+
+  ctx.fillStyle=weatherMode==="rain"?"#28190f":"#704323";
+  ctx.fillRect(0,0,9,H);
+  ctx.fillRect(W-9,0,9,H);
+
+  if(weatherMode==="rain"){
+    ctx.fillStyle="rgba(10,8,5,.12)";
+    ctx.fillRect(9,0,W-18,H);
+  }
+}
+
+function drawWeatherStatus(){
+  let weather="NORMAL";
+  if(weatherMode==="wind")weather="VENTO";
+  if(weatherMode==="rain")weather="CHUVA";
+  if(weatherMode==="snow")weather="NEVE";
+  if(weatherMode==="sun")weather="SOL";
+
+  ctx.save();
+  ctx.font="bold 13px Arial";
+  ctx.textAlign="right";
+  ctx.textBaseline="middle";
+  const width=ctx.measureText(weather).width+22;
+  ctx.fillStyle="rgba(23,33,43,.88)";
+  ctx.fillRect(W-width-15,12,width,29);
+  ctx.strokeStyle="rgba(255,255,255,.4)";
+  ctx.strokeRect(W-width-15,12,width,29);
+  ctx.fillStyle="#fff";
+  ctx.fillText(weather,W-25,26.5);
+  ctx.restore();
+}
+
+function drawCup(){
+  ctx.save();
+  ctx.translate(cup.x,cup.y);
+  ctx.fillStyle="#f4e7d0";
+  ctx.strokeStyle="#75421f";
+  ctx.lineWidth=4;
+  ctx.beginPath();
+  ctx.moveTo(-cup.w/2,0);
+  ctx.lineTo(cup.w/2,0);
+  ctx.lineTo(cup.w/2-9,cup.h);
+  ctx.lineTo(-cup.w/2+9,cup.h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle="#c99c62";
+  ctx.fillRect(-cup.w/2+5,5,cup.w-10,7);
+  ctx.restore();
+}
+
+/* BOLAS */
+
+function drawClassicBall(b){
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(b.x,b.y,b.r,0,Math.PI*2);
+  ctx.fillStyle=b.color;
+  ctx.fill();
+  ctx.strokeStyle="rgba(0,0,0,.2)";
+  ctx.lineWidth=2;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(b.x-3,b.y-4,b.r/3,0,Math.PI*2);
+  ctx.fillStyle="rgba(255,255,255,.6)";
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBall(b){
+  drawClassicBall(b);
+}
+
+/* EFEITOS ATMOSFÉRICOS */
+
+function drawWind(){
+  ctx.save();
+  ctx.strokeStyle="rgba(255,255,255,.48)";
+  ctx.lineWidth=2;
+  for(let i=0;i<5;i++){
+    const x=(i*90+gameTime*.04*windDirection)%W;
+    const y=45+(i*95)%Math.max(80,H-100);
+    ctx.beginPath();
+    ctx.moveTo(x,y);
+    ctx.lineTo(x+windDirection*23,y-3);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function updateRain(dt){
+  while(rain.length<65){
+    rain.push({x:Math.random()*W,y:Math.random()*H,speed:5+Math.random()*5});
+  }
+  ctx.strokeStyle="rgba(115,170,220,.72)";
+  ctx.lineWidth=1.5;
+  for(const r of rain){
+    r.y+=r.speed*dt*.08;
+    r.x+=1.1*dt*.08;
+    if(r.y>H){r.y=-10;r.x=Math.random()*W}
+    ctx.beginPath();
+    ctx.moveTo(r.x,r.y);
+    ctx.lineTo(r.x+3,r.y+12);
+    ctx.stroke();
+  }
+}
+
+function updateSnow(dt){
+  while(snow.length<75){
+    snow.push({x:Math.random()*W,y:Math.random()*H,r:1+Math.random()*2.5,speed:.5+Math.random()*1.5});
+  }
+  ctx.fillStyle="rgba(255,255,255,.8)";
+  for(const s of snow){
+    s.y+=s.speed*dt*.05;
+    s.x+=Math.sin(gameTime/500+s.y/30)*.35;
+    if(s.y>H){s.y=-5;s.x=Math.random()*W}
+    ctx.beginPath();
+    ctx.arc(s.x,s.y,s.r,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.fillStyle="rgba(255,255,255,.65)";
+  ctx.fillRect(9,H-8,W-18,8);
+}
+
+/* SOL À ESQUERDA */
+
+function drawSun(){
+  const x=48,y=48;
+  const pulse=Math.sin(gameTime/220)*3;
+
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.shadowColor="#ff8c00";
+  ctx.shadowBlur=30;
+  ctx.strokeStyle="#ff9d00";
+  ctx.lineWidth=5;
+
+  for(let i=0;i<12;i++){
+    const a=i*Math.PI/6+gameTime/3000;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a)*27,Math.sin(a)*27);
+    ctx.lineTo(Math.cos(a)*(39+pulse),Math.sin(a)*(39+pulse));
+    ctx.stroke();
+  }
+
+  const grad=ctx.createRadialGradient(-7,-8,2,0,0,25);
+  grad.addColorStop(0,"#fff9a6");
+  grad.addColorStop(1,"#ff9b00");
+  ctx.fillStyle=grad;
+  ctx.beginPath();
+  ctx.arc(0,0,25,0,Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle="rgba(255,110,0,.07)";
+  ctx.fillRect(9,0,W-18,H);
+}
+
+/* PARTÍCULAS E ANIMAÇÃO DOS BÓNUS */
+
+function addParticle(x,y,color){
+  particles.push({x,y,vx:(Math.random()-.5)*2,vy:-Math.random()*2,life:1,color});
+}
+
+function addFloatingText(text,color){
+  floatingTexts.push({text,x:cup.x,y:cup.y-12,color,life:1,maxLife:1});
+}
+
+function updateParticles(dt){
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    p.x+=p.vx*dt*.06;
+    p.y+=p.vy*dt*.06;
+    p.life-=dt*.0015;
+    ctx.globalAlpha=Math.max(0,p.life);
+    ctx.fillStyle=p.color;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,2.5,0,Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha=1;
+    if(p.life<=0)particles.splice(i,1);
+  }
+}
+
+function updateFloatingTexts(dt){
+  for(let i=floatingTexts.length-1;i>=0;i--){
+    const t=floatingTexts[i];
+    t.life-=dt/1000;
+    t.y-=dt*.035;
+
+    if(t.life<=0){
+      floatingTexts.splice(i,1);
+      continue;
+    }
+
+    ctx.save();
+    ctx.globalAlpha=Math.min(1,t.life*1.5);
+    ctx.font="bold 21px Arial";
+    ctx.textAlign="center";
+    ctx.lineWidth=4;
+    ctx.strokeStyle="rgba(0,0,0,.65)";
+    ctx.strokeText(t.text,t.x,t.y);
+    ctx.fillStyle=t.color;
+    ctx.fillText(t.text,t.x,t.y);
+    ctx.restore();
+  }
+}
+
+/* MOVIMENTO E DIFICULDADE */
+
+function updateBalls(dt){
+  const spawnInterval=getSpawnInterval();
+  const maxBalls=getMaxBalls();
+  spawnTimer+=dt;
+
+  if(spawnTimer>spawnInterval&&balls.length<maxBalls){
+    spawnTimer=0;
+    createBall("normal");
+
+    if(level<45){
+      if(getThemeLevel()>=8&&Math.random()<.22)createBall("normal");
+      if(getThemeLevel()>=10&&weatherMode!=="wind"&&Math.random()<.08)createBall("snowball");
+      if(Math.random()<.025)createBall("gold");
+      if(Math.random()<.012)createBall("life");
+    }else{
+      if(balls.length<maxBalls&&Math.random()<.15)createBall("normal");
+      if(balls.length<maxBalls&&Math.random()<.04)createBall("snowball");
+      if(balls.length<maxBalls&&Math.random()<.025)createBall("gold");
+      if(balls.length<maxBalls&&Math.random()<.012)createBall("life");
+    }
+  }
+
+  for(let i=balls.length-1;i>=0;i--){
+    const b=balls[i];
+    const speed=getLevelSpeed();
+
+    if(weatherMode==="wind"){
+      updateWind(b,dt);
+
+    }else if(weatherMode==="snow"){
+      b.snowAge+=dt;
+      const hover=Math.sin(gameTime/450+b.phase);
+      b.y+=(speed+hover*.15)*dt*.06;
+      b.x+=(b.vx+Math.sin(gameTime/700+b.phase)*.45)*dt*.06;
+      if(b.x<b.r){b.x=b.r;b.vx=Math.abs(b.vx)}
+      if(b.x>W-b.r){b.x=W-b.r;b.vx=-Math.abs(b.vx)}
+
+    }else if(weatherMode==="rain"){
+      b.y+=speed*dt*.06;
+      b.x+=b.vx*dt*.06;
+      if(b.x<b.r||b.x>W-b.r)b.vx*=-1;
+
+    }else if(weatherMode==="sun"){
+      b.sunAge+=dt;
+      const progress=Math.min(b.sunAge/10000,1);
+      const fallSpeed=speed*(1+progress*.25);
+      b.y+=fallSpeed*dt*.06;
+      b.x+=b.vx*dt*.06;
+      if(b.x<b.r||b.x>W-b.r)b.vx*=-1;
+
+    }else{
+      b.y+=speed*dt*.06;
+      b.x+=Math.sin(b.y/35+b.phase)*.7*dt*.06;
+      if(b.x<b.r)b.x=b.r;
+      if(b.x>W-b.r)b.x=W-b.r;
+    }
+
+    if(weatherMode==="sun"){
+      b.melt+=dt*.000035;
+      b.r-=dt*.0007;
+      if(Math.random()<.06)addParticle(b.x,b.y,"#ffb52e");
+      if(b.r<3){
+        balls.splice(i,1);
+        continue;
+      }
+    }
+
+    if(
+      b.y+b.r>=cup.y&&
+      b.y-b.r<=cup.y+cup.h&&
+      b.x>cup.x-cup.w/2&&
+      b.x<cup.x+cup.w/2
+    ){
+      if(b.type==="gold"){
+        score+=50;
+        addFloatingText("+50 PONTOS","#ffdc35");
+        messageEl.textContent="BÓNUS DOURADO! +50";
+        soundGold();
+
+      }else if(b.type==="life"){
+        lives++;
+        addFloatingText("+1 VIDA","#ff7777");
+        messageEl.textContent="VIDA EXTRA! +1 VIDA";
+        soundLife();
+
+      }else if(b.type==="snowball"){
+        score+=20;
+        addFloatingText("+20 PONTOS","#bcecff");
+        messageEl.textContent="BOLA DE NEVE! +20";
+        soundSnowball();
+
+      }else{
+        score+=10;
+        soundNormal();
+      }
+
+      addParticle(b.x,b.y,b.color);
+      addParticle(b.x,b.y,"#fff");
+      addParticle(cup.x,cup.y,"#ffd34e");
+      balls.splice(i,1);
+
+      updateLevel();
+      updateHUD();
+
+      if(!running)return;
+      continue;
+    }
+
+    if(b.y-b.r>H){
+      balls.splice(i,1);
+      lives--;
+      updateHUD();
+
+      if(lives<=0){
+        gameOver();
+        return;
+      }
+
+      messageEl.textContent="A bola escapou! Perdeste uma vida!";
+    }
+  }
+}
+
+/* FIM DE JOGO E VITÓRIA */
+
+function gameOver(){
+  running=false;
+  paused=false;
+  stopMusic();
+  musicSignature="";
+
+  if(animationFrameId!==null){
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId=null;
+  }
+
+  pauseButton.disabled=true;
+  pauseButton.textContent="⏸ PAUSAR";
+  messageEl.textContent="GAME OVER! Ficaste sem vidas. Pontuação: "+score;
+  soundGameOver();
+  draw();
+}
+
+function victory(){
+  running=false;
+  paused=false;
+  stopMusic();
+  musicSignature="";
+
+  if(animationFrameId!==null){
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId=null;
+  }
+
+  pauseButton.disabled=true;
+  pauseButton.textContent="⏸ PAUSAR";
+  messageEl.textContent="🏆 PARABÉNS! COMPLETASTE OS 60 NÍVEIS DO CUPBALL! PONTUAÇÃO: "+score;
+  soundVictory();
+
+  for(let i=0;i<45;i++){
+    addParticle(Math.random()*W,Math.random()*H,["#ffd34e","#ef4444","#ffffff","#72c9e8"][i%4]);
+  }
+  draw();
+}
+
+/* DESENHO */
+
+function draw(){
+  drawBackground();
+
+  if(weatherMode==="wind")drawWind();
+  if(weatherMode==="rain")updateRain(16);
+  if(weatherMode==="snow")updateSnow(16);
+  if(weatherMode==="sun")drawSun();
+
+  for(const b of balls)drawBall(b);
+
+  drawCup();
+  updateParticles(16);
+  updateFloatingTexts(16);
+  drawWeatherStatus();
+}
+
+function loop(timestamp){
+  if(!running||paused){
+    animationFrameId=null;
+    return;
+  }
+
+  if(!lastTime)lastTime=timestamp;
+  const dt=Math.min(timestamp-lastTime,35);
+  lastTime=timestamp;
+  gameTime+=dt;
+
+  updateWeatherForLevel();
+  syncMusic();
+  updateBalls(dt);
+  draw();
+
+  if(running&&!paused){
+    animationFrameId=requestAnimationFrame(loop);
+  }else{
+    animationFrameId=null;
+  }
+}
+
+/* CONTROLAR O COPO */
+
+function pointerMove(e){
+  const rect=canvas.getBoundingClientRect();
+  const x=e.clientX-rect.left;
+  cup.x=Math.max(cup.w/2+9,Math.min(W-cup.w/2-9,x));
+}
+
+canvas.addEventListener("pointerdown",e=>{
+  pointerMove(e);
+  canvas.setPointerCapture(e.pointerId);
+});
+
+canvas.addEventListener("pointermove",e=>{
+  if(e.buttons||e.pointerType==="touch")pointerMove(e);
+});
+
+/* REDIMENSIONAR */
+
+function setCanvasSize(){
+  W=Math.min(window.innerWidth-20,430);
+  H=Math.min(window.innerHeight-190,620);
+  W=Math.max(W,280);
+  H=Math.max(H,300);
+
+  canvas.width=W;
+  canvas.height=H;
+  cup.y=H-48;
+  cup.x=Math.max(cup.w/2+9,Math.min(W-cup.w/2-9,cup.x));
+  draw();
+}
+
+window.addEventListener("resize",setCanvasSize);
+
+cup.y=H-48;
+updateHUD();
+draw();
+</script>
+</body>
+</html>
